@@ -1,0 +1,43 @@
+[package]
+name = "byteledger"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+authors = ["Tyen <opensource@tyen.dev>"]
+license = "MIT OR Apache-2.0"
+description = "Standalone inventory storage crate for local file trees."
+keywords = ["inventory", "sqlite", "filesystem", "storage"]
+categories = ["filesystem", "database"]
+readme = "README.md"
+repository = "https://github.com/tyen901/ByteLedger"
+homepage = "https://github.com/tyen901/ByteLedger"
+documentation = "https://docs.rs/byteledger"
+include = ["src/**", "tests/**", "benches/**", "migrations/**", "schema.sql", "README.md", "LICENSE*", "CHANGELOG.md"]
+
+[lib]
+name = "byteledger"
+
+[features]
+default = []
+serde = []
+
+[dependencies]
+thiserror = "2.0.18"
+tracing = "0.1.44"
+serde = { version = "1.0.228", features = ["derive"] }
+rusqlite = { version = "0.38.0", features = ["bundled"] }
+
+[dev-dependencies]
+tempfile = "3.24.0"
+criterion = { version = "0.7.0", features = ["html_reports"] }
+
+[[bench]]
+name = "inventory_retrieval"
+harness = false
+
+[package.metadata.release]
+tag-name = "v{{version}}"
+pre-release-commit-message = "chore(release): {{crate_name}} v{{version}}"
+
+[package.metadata.docs.rs]
+all-features = true
