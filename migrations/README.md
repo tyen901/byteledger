@@ -9,6 +9,5 @@
 New migrations should:
 
 1. Add a new numbered SQL file in this directory.
-2. Keep SQL idempotent where practical (`IF NOT EXISTS`) to support legacy bootstrap paths.
-3. Update `schema.sql` to match the newest schema snapshot.
-4. Add or extend integration tests in `tests/schema_migration_paths.rs`.
+2. Update `schema.sql` to match the newest schema snapshot.
+3. Add or extend integration tests that validate current-schema migration behavior.

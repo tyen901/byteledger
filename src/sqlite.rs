@@ -1,6 +1,7 @@
 use crate::{
     Error, FileEntry, FileWithSegments, FolderStamp, InventoryId, InventoryMetrics,
-    InventorySnapshot, Result, RootId, SegmentEntry,
+    InventorySnapshot, Result, RootId, SegmentEntry, SegmentLocation, SignedSegmentEntry,
+    SignedSegmentRecord,
 };
 use futures_util::TryStreamExt;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
@@ -56,28 +57,9 @@ impl SqliteStore {
         Ok(Self { db_path, pool })
     }
 
-    async fn bootstrap_legacy_schema(&self) -> Result<()> {
-        let mut conn = self.pool.acquire().await?;
-
-        if has_pre_migration_time_columns(&mut conn).await? {
-            reset_inventory_schema(&mut conn).await?;
-        }
-
-        if has_column(&mut conn, "files", "file_type").await? {
-            migrate_files_drop_file_type(&mut conn).await?;
-        }
-
-        if has_table(&mut conn, "segments").await? {
-            migrate_segments_add_signature_columns(&mut conn).await?;
-        }
-
-        Ok(())
-    }
-
     #[instrument(level = "debug", skip(self))]
     pub async fn init(&self) -> Result<()> {
         let start = Instant::now();
-        self.bootstrap_legacy_schema().await?;
         sqlx::migrate!("./migrations").run(&self.pool).await?;
 
         sqlx::query(
@@ -377,6 +359,173 @@ impl SqliteStore {
         );
         Ok(metrics)
     }
+
+    #[instrument(level = "debug", skip(self), fields(root_id = root_id.0))]
+    pub async fn get_file_length(&self, root_id: RootId, rel_path: &str) -> Result<Option<u64>> {
+        let length: Option<i64> =
+            sqlx::query_scalar("SELECT length FROM files WHERE root_id=?1 AND rel_path=?2")
+                .bind(root_id.0)
+                .bind(rel_path)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(length.map(|v| v.max(0) as u64))
+    }
+
+    #[instrument(level = "debug", skip(self), fields(root_id = root_id.0))]
+    pub async fn get_segment_locations_by_signature(
+        &self,
+        root_id: RootId,
+        sig_scheme: &str,
+        sig_value_hex: &str,
+        sig_size_bytes: u64,
+    ) -> Result<Vec<SegmentLocation>> {
+        let sig_size_bytes = u64_to_i64(sig_size_bytes, "sig_size_bytes")?;
+        let rows = sqlx::query(
+            "SELECT rel_path, start, length
+             FROM segments
+             WHERE root_id=?1
+               AND sig_scheme=?2
+               AND sig_value_hex=?3
+               AND sig_size_bytes=?4",
+        )
+        .bind(root_id.0)
+        .bind(sig_scheme)
+        .bind(sig_value_hex)
+        .bind(sig_size_bytes)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| SegmentLocation {
+                rel_path: row.get::<String, _>(0),
+                start: row.get::<i64, _>(1).max(0) as u64,
+                length: row.get::<i64, _>(2).max(0) as u64,
+            })
+            .collect())
+    }
+
+    #[instrument(level = "debug", skip(self), fields(root_id = root_id.0))]
+    pub async fn has_segment_location(
+        &self,
+        root_id: RootId,
+        rel_path: &str,
+        sig_scheme: &str,
+        sig_value_hex: &str,
+        sig_size_bytes: u64,
+        start: u64,
+        length: u64,
+    ) -> Result<bool> {
+        let sig_size_bytes = u64_to_i64(sig_size_bytes, "sig_size_bytes")?;
+        let start = u64_to_i64(start, "start")?;
+        let length = u64_to_i64(length, "length")?;
+        let hit: Option<i64> = sqlx::query_scalar(
+            "SELECT 1 FROM segments
+             WHERE root_id=?1
+               AND rel_path=?2
+               AND sig_scheme=?3
+               AND sig_value_hex=?4
+               AND sig_size_bytes=?5
+               AND start=?6
+               AND length=?7
+             LIMIT 1",
+        )
+        .bind(root_id.0)
+        .bind(rel_path)
+        .bind(sig_scheme)
+        .bind(sig_value_hex)
+        .bind(sig_size_bytes)
+        .bind(start)
+        .bind(length)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(hit.is_some())
+    }
+
+    #[instrument(level = "debug", skip(self), fields(root_id = root_id.0))]
+    pub async fn get_signed_segments_for_file(
+        &self,
+        root_id: RootId,
+        rel_path: &str,
+    ) -> Result<Vec<SignedSegmentRecord>> {
+        let rows = sqlx::query(
+            "SELECT sig_scheme, sig_value_hex, sig_size_bytes, length
+             FROM segments
+             WHERE root_id=?1 AND rel_path=?2
+             ORDER BY idx ASC",
+        )
+        .bind(root_id.0)
+        .bind(rel_path)
+        .fetch_all(&self.pool)
+        .await?;
+
+        Ok(rows
+            .into_iter()
+            .map(|row| SignedSegmentRecord {
+                sig_scheme: row.get::<String, _>(0),
+                sig_value_hex: row.get::<String, _>(1),
+                sig_size_bytes: row.get::<i64, _>(2).max(0) as u64,
+                length: row.get::<i64, _>(3).max(0) as u64,
+            })
+            .collect())
+    }
+
+    #[instrument(level = "debug", skip(self, segments), fields(root_id = root_id.0, segments = segments.len()))]
+    pub async fn upsert_file_and_replace_segments_signed(
+        &self,
+        root_id: RootId,
+        rel_path: &str,
+        size_bytes: u64,
+        segments: &[SignedSegmentEntry],
+    ) -> Result<()> {
+        let size_bytes = u64_to_i64(size_bytes, "size_bytes")?;
+        let mut tx = self.pool.begin().await?;
+
+        sqlx::query(
+            "INSERT INTO files(root_id, rel_path, length, checksum)
+             VALUES (?1, ?2, ?3, NULL)
+             ON CONFLICT(root_id, rel_path) DO UPDATE SET length=excluded.length",
+        )
+        .bind(root_id.0)
+        .bind(rel_path)
+        .bind(size_bytes)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query("DELETE FROM segments WHERE root_id=?1 AND rel_path=?2")
+            .bind(root_id.0)
+            .bind(rel_path)
+            .execute(&mut *tx)
+            .await?;
+
+        for s in segments {
+            let start_i64 = u64_to_i64(s.start, "segment start")?;
+            let len_i64 = u64_to_i64(s.length, "segment length")?;
+            let sig_size_i64 = u64_to_i64(s.sig_size_bytes, "sig_size_bytes")?;
+
+            sqlx::query(
+                "INSERT INTO segments(
+                    root_id, rel_path, idx, name, start, length, checksum,
+                    sig_scheme, sig_value_hex, sig_size_bytes
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            )
+            .bind(root_id.0)
+            .bind(rel_path)
+            .bind(s.idx as i64)
+            .bind(&s.name)
+            .bind(start_i64)
+            .bind(len_i64)
+            .bind(&s.checksum)
+            .bind(&s.sig_scheme)
+            .bind(&s.sig_value_hex)
+            .bind(sig_size_i64)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        tx.commit().await?;
+        Ok(())
+    }
 }
 
 pub(crate) struct SqliteUpdateSession {
@@ -492,6 +641,28 @@ impl SqliteUpdateSession {
         rel_path: &str,
         segments: &[SegmentEntry],
     ) -> Result<()> {
+        let signed = segments
+            .iter()
+            .map(|s| SignedSegmentEntry {
+                idx: s.idx,
+                name: s.name.clone(),
+                start: s.start,
+                length: s.length,
+                checksum: s.checksum.clone(),
+                sig_scheme: "md5".to_string(),
+                sig_value_hex: s.checksum.clone(),
+                sig_size_bytes: s.length,
+            })
+            .collect::<Vec<_>>();
+        self.replace_segments_signed(rel_path, &signed).await
+    }
+
+    #[instrument(level = "debug", skip(self, segments), fields(root_id = self.root_id.0, segments = segments.len()))]
+    pub(crate) async fn replace_segments_signed(
+        &mut self,
+        rel_path: &str,
+        segments: &[SignedSegmentEntry],
+    ) -> Result<()> {
         self.ensure_active()?;
         let root_id = self.root_id.0;
         let tx = self.tx()?;
@@ -505,6 +676,7 @@ impl SqliteUpdateSession {
         for s in segments {
             let start_i64 = u64_to_i64(s.start, "segment start")?;
             let len_i64 = u64_to_i64(s.length, "segment length")?;
+            let sig_size_i64 = u64_to_i64(s.sig_size_bytes, "sig_size_bytes")?;
 
             sqlx::query(
                 "INSERT INTO segments(
@@ -520,13 +692,12 @@ impl SqliteUpdateSession {
             .bind(start_i64)
             .bind(len_i64)
             .bind(&s.checksum)
-            .bind("md5")
-            .bind(&s.checksum)
-            .bind(len_i64)
+            .bind(&s.sig_scheme)
+            .bind(&s.sig_value_hex)
+            .bind(sig_size_i64)
             .execute(&mut **tx)
             .await?;
         }
-
         Ok(())
     }
 
@@ -639,181 +810,4 @@ impl SqliteUpdateSession {
 
 fn u64_to_i64(value: u64, label: &str) -> Result<i64> {
     i64::try_from(value).map_err(|_| Error::InvalidInput(format!("{label} exceeds i64")))
-}
-
-async fn has_column(conn: &mut sqlx::SqliteConnection, table: &str, column: &str) -> Result<bool> {
-    let sql = format!("PRAGMA table_info({table})");
-    let rows = sqlx::query(&sql).fetch_all(conn).await?;
-    for r in rows {
-        let name: String = r.get(1);
-        if name.eq_ignore_ascii_case(column) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-async fn has_table(conn: &mut sqlx::SqliteConnection, table: &str) -> Result<bool> {
-    let exists: Option<i64> =
-        sqlx::query_scalar("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1 LIMIT 1")
-            .bind(table)
-            .fetch_optional(conn)
-            .await?;
-    Ok(exists.is_some())
-}
-
-async fn has_pre_migration_time_columns(conn: &mut sqlx::SqliteConnection) -> Result<bool> {
-    Ok(has_column(conn, "inventories", "created_at").await?
-        || has_column(conn, "inventories", "updated_at").await?
-        || has_column(conn, "roots", "created_at").await?
-        || has_column(conn, "roots", "updated_at").await?
-        || has_column(conn, "folder_stamps", "computed_at").await?
-        || has_column(conn, "files", "updated_at").await?)
-}
-
-async fn reset_inventory_schema(conn: &mut sqlx::SqliteConnection) -> Result<()> {
-    sqlx::query("PRAGMA foreign_keys=OFF")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
-    sqlx::query("DROP TABLE IF EXISTS segments")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("DROP TABLE IF EXISTS files")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("DROP TABLE IF EXISTS folder_stamps")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("DROP TABLE IF EXISTS roots")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("DROP TABLE IF EXISTS inventories")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("DROP TABLE IF EXISTS schema_meta")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("COMMIT").execute(&mut *conn).await?;
-    sqlx::query("PRAGMA foreign_keys=ON")
-        .execute(&mut *conn)
-        .await?;
-    Ok(())
-}
-
-async fn migrate_files_drop_file_type(conn: &mut sqlx::SqliteConnection) -> Result<()> {
-    if !has_column(conn, "files", "file_type").await? {
-        return Ok(());
-    }
-
-    sqlx::query("PRAGMA foreign_keys=OFF")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
-    sqlx::query("DROP INDEX IF EXISTS idx_files_root")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("ALTER TABLE files RENAME TO files_old")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query(
-        "CREATE TABLE files (
-           root_id     INTEGER NOT NULL,
-           rel_path    TEXT NOT NULL,
-           length      INTEGER NOT NULL,
-           checksum    TEXT,
-           PRIMARY KEY(root_id, rel_path),
-           FOREIGN KEY(root_id) REFERENCES roots(id) ON DELETE CASCADE
-         )",
-    )
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query(
-        "INSERT INTO files(root_id, rel_path, length, checksum)
-         SELECT root_id, rel_path, length, checksum
-         FROM files_old",
-    )
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query("DROP TABLE files_old")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("CREATE INDEX IF NOT EXISTS idx_files_root ON files(root_id)")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("COMMIT").execute(&mut *conn).await?;
-    sqlx::query("PRAGMA foreign_keys=ON")
-        .execute(&mut *conn)
-        .await?;
-    Ok(())
-}
-
-async fn migrate_segments_add_signature_columns(conn: &mut sqlx::SqliteConnection) -> Result<()> {
-    let has_sig_scheme = has_column(conn, "segments", "sig_scheme").await?;
-    let has_sig_value_hex = has_column(conn, "segments", "sig_value_hex").await?;
-    let has_sig_size_bytes = has_column(conn, "segments", "sig_size_bytes").await?;
-
-    if has_sig_scheme && has_sig_value_hex && has_sig_size_bytes {
-        return Ok(());
-    }
-
-    sqlx::query("PRAGMA foreign_keys=OFF")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
-    sqlx::query("DROP INDEX IF EXISTS idx_segments_root")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("DROP INDEX IF EXISTS idx_segments_file")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("DROP INDEX IF EXISTS idx_segments_sig")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("ALTER TABLE segments RENAME TO segments_old")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query(
-        "CREATE TABLE segments (
-           root_id     INTEGER NOT NULL,
-           rel_path    TEXT NOT NULL,
-           idx         INTEGER NOT NULL,
-           name        TEXT NOT NULL,
-           start       INTEGER NOT NULL,
-           length      INTEGER NOT NULL,
-           checksum    TEXT NOT NULL,
-           sig_scheme     TEXT,
-           sig_value_hex  TEXT,
-           sig_size_bytes INTEGER,
-           PRIMARY KEY(root_id, rel_path, idx),
-           FOREIGN KEY(root_id, rel_path) REFERENCES files(root_id, rel_path) ON DELETE CASCADE
-         )",
-    )
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query(
-        "INSERT INTO segments(root_id, rel_path, idx, name, start, length, checksum)
-         SELECT root_id, rel_path, idx, name, start, length, checksum
-         FROM segments_old",
-    )
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query("DROP TABLE segments_old")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("CREATE INDEX IF NOT EXISTS idx_segments_root ON segments(root_id)")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("CREATE INDEX IF NOT EXISTS idx_segments_file ON segments(root_id, rel_path)")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("CREATE INDEX IF NOT EXISTS idx_segments_sig ON segments(root_id, sig_scheme, sig_value_hex, sig_size_bytes)")
-        .execute(&mut *conn)
-        .await?;
-    sqlx::query("COMMIT").execute(&mut *conn).await?;
-    sqlx::query("PRAGMA foreign_keys=ON")
-        .execute(&mut *conn)
-        .await?;
-
-    Ok(())
 }

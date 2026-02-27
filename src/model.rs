@@ -38,6 +38,33 @@ pub struct SegmentEntry {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SignedSegmentEntry {
+    pub idx: u32,
+    pub name: String,
+    pub start: u64,
+    pub length: u64,
+    pub checksum: String,
+    pub sig_scheme: String,
+    pub sig_value_hex: String,
+    pub sig_size_bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SegmentLocation {
+    pub rel_path: String,
+    pub start: u64,
+    pub length: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SignedSegmentRecord {
+    pub sig_scheme: String,
+    pub sig_value_hex: String,
+    pub sig_size_bytes: u64,
+    pub length: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FolderStamp {
     pub algo: String,
     pub hash64: u64,

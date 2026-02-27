@@ -11,6 +11,7 @@ pub use db::{InventoryDb, UpdateSession};
 pub use error::{Error, Result};
 pub use model::{
     DirtyFile, DirtyKind, FileEntry, FileWithSegments, FolderStamp, InventoryId, InventoryMetrics,
-    InventorySnapshot, RootId, SegmentEntry,
+    InventorySnapshot, RootId, SegmentEntry, SegmentLocation, SignedSegmentEntry,
+    SignedSegmentRecord,
 };
 pub use sqlite::SqliteStore;

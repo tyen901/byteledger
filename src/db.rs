@@ -1,6 +1,7 @@
 use crate::{
     sqlite::SqliteUpdateSession, Error, FileEntry, FolderStamp, InventoryId, InventoryMetrics,
-    InventorySnapshot, Result, RootId, SegmentEntry, SqliteStore,
+    InventorySnapshot, Result, RootId, SegmentEntry, SegmentLocation, SignedSegmentEntry,
+    SignedSegmentRecord, SqliteStore,
 };
 
 /// Low-level DB facade for inventory storage operations.
@@ -78,6 +79,66 @@ impl InventoryDb {
     pub async fn metrics(&self, root_id: RootId) -> Result<InventoryMetrics> {
         self.store.metrics(root_id).await
     }
+
+    pub async fn get_file_length(&self, root_id: RootId, rel_path: &str) -> Result<Option<u64>> {
+        self.store.get_file_length(root_id, rel_path).await
+    }
+
+    pub async fn get_segment_locations_by_signature(
+        &self,
+        root_id: RootId,
+        sig_scheme: &str,
+        sig_value_hex: &str,
+        sig_size_bytes: u64,
+    ) -> Result<Vec<SegmentLocation>> {
+        self.store
+            .get_segment_locations_by_signature(root_id, sig_scheme, sig_value_hex, sig_size_bytes)
+            .await
+    }
+
+    pub async fn has_segment_location(
+        &self,
+        root_id: RootId,
+        rel_path: &str,
+        sig_scheme: &str,
+        sig_value_hex: &str,
+        sig_size_bytes: u64,
+        start: u64,
+        length: u64,
+    ) -> Result<bool> {
+        self.store
+            .has_segment_location(
+                root_id,
+                rel_path,
+                sig_scheme,
+                sig_value_hex,
+                sig_size_bytes,
+                start,
+                length,
+            )
+            .await
+    }
+
+    pub async fn get_signed_segments_for_file(
+        &self,
+        root_id: RootId,
+        rel_path: &str,
+    ) -> Result<Vec<SignedSegmentRecord>> {
+        self.store.get_signed_segments_for_file(root_id, rel_path).await
+    }
+
+    pub async fn upsert_file_and_replace_segments_signed(
+        &self,
+        root_id: RootId,
+        rel_path: &str,
+        size_bytes: u64,
+        segments: &[SignedSegmentEntry],
+    ) -> Result<()> {
+        require_non_empty("file rel_path", rel_path)?;
+        self.store
+            .upsert_file_and_replace_segments_signed(root_id, rel_path, size_bytes, segments)
+            .await
+    }
 }
 
 pub struct UpdateSession {
@@ -113,6 +174,15 @@ impl UpdateSession {
     ) -> Result<()> {
         require_non_empty("file rel_path", rel_path)?;
         self.inner.replace_segments(rel_path, segments).await
+    }
+
+    pub async fn replace_segments_signed(
+        &mut self,
+        rel_path: &str,
+        segments: &[SignedSegmentEntry],
+    ) -> Result<()> {
+        require_non_empty("file rel_path", rel_path)?;
+        self.inner.replace_segments_signed(rel_path, segments).await
     }
 
     pub async fn begin_seen_set(&mut self) -> Result<()> {
