@@ -11,16 +11,16 @@ pub struct Inventory {
 }
 
 impl Inventory {
-    pub fn open_sqlite(db_path: impl AsRef<Path>) -> Result<Self> {
-        let store = SqliteStore::open(db_path)?;
+    pub async fn open_sqlite(db_path: impl AsRef<Path>) -> Result<Self> {
+        let store = SqliteStore::open(db_path).await?;
         let db = InventoryDb::new(store);
-        db.init()?;
+        db.init().await?;
         Ok(Self { db })
     }
 
-    pub fn from_store(store: SqliteStore) -> Result<Self> {
+    pub async fn from_store(store: SqliteStore) -> Result<Self> {
         let db = InventoryDb::new(store);
-        db.init()?;
+        db.init().await?;
         Ok(Self { db })
     }
 
@@ -29,7 +29,7 @@ impl Inventory {
     }
 
     /// Bind to a logical inventory name + on-disk root path.
-    pub fn open_root(
+    pub async fn open_root(
         &self,
         inventory_name: impl AsRef<str>,
         root_path: impl AsRef<Path>,
@@ -42,10 +42,11 @@ impl Inventory {
         }
 
         let root_path = root_path.as_ref().to_path_buf();
-        let inv_id = self.db.get_or_create_inventory(&inventory_name)?;
+        let inv_id = self.db.get_or_create_inventory(&inventory_name).await?;
         let root_id = self
             .db
-            .get_or_create_root(inv_id, &root_path.to_string_lossy())?;
+            .get_or_create_root(inv_id, &root_path.to_string_lossy())
+            .await?;
 
         Ok(RootInventory {
             db: self.db.clone(),
@@ -84,11 +85,11 @@ impl RootInventory {
         &self.root_path
     }
 
-    pub fn metrics(&self) -> Result<InventoryMetrics> {
-        self.db.metrics(self.root_id)
+    pub async fn metrics(&self) -> Result<InventoryMetrics> {
+        self.db.metrics(self.root_id).await
     }
 
-    pub fn snapshot(&self) -> Result<InventorySnapshot> {
-        self.db.export_snapshot(self.root_id)
+    pub async fn snapshot(&self) -> Result<InventorySnapshot> {
+        self.db.export_snapshot(self.root_id).await
     }
 }

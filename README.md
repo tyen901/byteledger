@@ -22,8 +22,8 @@ Releases are tagged as `vX.Y.Z`.
 Example:
 
 ```bash
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.2.0
+git push origin v0.2.0
 ```
 
 ## Quality gates
@@ -49,5 +49,5 @@ This includes:
 
 ## Schema migrations
 
-Runtime migrations are versioned through `schema_meta.schema_version`.
+Runtime migrations are applied via `sqlx::migrate!`.
 Migration notes live under `migrations/`.

@@ -1,13 +1,14 @@
 # Database migrations
 
-`ByteLedger` uses a versioned migration flow driven by `schema_meta.schema_version`.
+`ByteLedger` uses `sqlx::migrate!` and SQL files in this folder.
 
-- `v1 -> v2`: drop legacy `files.file_type` while preserving file rows.
-- `v2 -> v3`: add `idx_files_root_checksum` for retrieval speed.
+- `0001_init_schema.sql`: canonical schema bootstrap for fresh/existing DBs.
+- `0002_add_segments_signature_index.sql`: adds signature lookup index.
+- `0003_add_files_checksum_index.sql`: adds files checksum index.
 
 New migrations should:
 
-1. Increment the latest schema version constant in `src/sqlite.rs`.
-2. Add migration SQL/logic in `run_migrations`.
-3. Update `schema.sql` to represent the latest schema for fresh databases.
-4. Add/extend integration tests in `tests/schema_migration_paths.rs`.
+1. Add a new numbered SQL file in this directory.
+2. Keep SQL idempotent where practical (`IF NOT EXISTS`) to support legacy bootstrap paths.
+3. Update `schema.sql` to match the newest schema snapshot.
+4. Add or extend integration tests in `tests/schema_migration_paths.rs`.

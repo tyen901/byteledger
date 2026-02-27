@@ -18,26 +18,30 @@ impl InventoryDb {
         &self.store
     }
 
-    pub fn init(&self) -> Result<()> {
-        self.store.init()
+    pub async fn init(&self) -> Result<()> {
+        self.store.init().await
     }
 
-    pub fn get_or_create_inventory(&self, name: &str) -> Result<InventoryId> {
+    pub async fn get_or_create_inventory(&self, name: &str) -> Result<InventoryId> {
         require_non_empty("inventory name", name)?;
-        self.store.get_or_create_inventory(name)
+        self.store.get_or_create_inventory(name).await
     }
 
-    pub fn get_or_create_root(&self, inventory_id: InventoryId, root_path: &str) -> Result<RootId> {
+    pub async fn get_or_create_root(
+        &self,
+        inventory_id: InventoryId,
+        root_path: &str,
+    ) -> Result<RootId> {
         require_non_empty("root path", root_path)?;
-        self.store.get_or_create_root(inventory_id, root_path)
+        self.store.get_or_create_root(inventory_id, root_path).await
     }
 
-    pub fn get_last_stamp(&self, root_id: RootId) -> Result<Option<FolderStamp>> {
-        self.store.get_last_stamp(root_id)
+    pub async fn get_last_stamp(&self, root_id: RootId) -> Result<Option<FolderStamp>> {
+        self.store.get_last_stamp(root_id).await
     }
 
-    pub fn is_dirty(&self, root_id: RootId, current: &FolderStamp) -> Result<bool> {
-        let last = self.store.get_last_stamp(root_id)?;
+    pub async fn is_dirty(&self, root_id: RootId, current: &FolderStamp) -> Result<bool> {
+        let last = self.store.get_last_stamp(root_id).await?;
         Ok(match last {
             None => true,
             Some(prev) => {
@@ -49,30 +53,30 @@ impl InventoryDb {
         })
     }
 
-    pub fn export_file_index(&self, root_id: RootId) -> Result<Vec<FileEntry>> {
-        self.store.export_file_index(root_id)
+    pub async fn export_file_index(&self, root_id: RootId) -> Result<Vec<FileEntry>> {
+        self.store.export_file_index(root_id).await
     }
 
-    pub fn stream_file_index(
+    pub async fn stream_file_index(
         &self,
         root_id: RootId,
         mut cb: impl FnMut(FileEntry) -> Result<()>,
     ) -> Result<()> {
-        self.store.stream_file_index(root_id, &mut cb)
+        self.store.stream_file_index(root_id, &mut cb).await
     }
 
-    pub fn begin_update(&self, root_id: RootId) -> Result<UpdateSession> {
+    pub async fn begin_update(&self, root_id: RootId) -> Result<UpdateSession> {
         Ok(UpdateSession {
-            inner: self.store.begin_update(root_id)?,
+            inner: self.store.begin_update(root_id).await?,
         })
     }
 
-    pub fn export_snapshot(&self, root_id: RootId) -> Result<InventorySnapshot> {
-        self.store.export_snapshot(root_id)
+    pub async fn export_snapshot(&self, root_id: RootId) -> Result<InventorySnapshot> {
+        self.store.export_snapshot(root_id).await
     }
 
-    pub fn metrics(&self, root_id: RootId) -> Result<InventoryMetrics> {
-        self.store.metrics(root_id)
+    pub async fn metrics(&self, root_id: RootId) -> Result<InventoryMetrics> {
+        self.store.metrics(root_id).await
     }
 }
 
@@ -81,56 +85,60 @@ pub struct UpdateSession {
 }
 
 impl UpdateSession {
-    pub fn set_stamp(&mut self, stamp: FolderStamp) -> Result<()> {
+    pub async fn set_stamp(&mut self, stamp: FolderStamp) -> Result<()> {
         if stamp.algo.trim().is_empty() {
             return Err(Error::InvalidInput(
                 "stamp algo must not be empty".to_string(),
             ));
         }
-        self.inner.set_stamp(stamp)
+        self.inner.set_stamp(stamp).await
     }
 
-    pub fn upsert_file(&mut self, file: &FileEntry) -> Result<()> {
+    pub async fn upsert_file(&mut self, file: &FileEntry) -> Result<()> {
         require_non_empty("file rel_path", &file.rel_path)?;
-        self.inner.upsert_file(file)
+        self.inner.upsert_file(file).await
     }
 
-    pub fn upsert_files_batch(&mut self, files: &[FileEntry]) -> Result<()> {
+    pub async fn upsert_files_batch(&mut self, files: &[FileEntry]) -> Result<()> {
         for f in files {
             require_non_empty("file rel_path", &f.rel_path)?;
         }
-        self.inner.upsert_files_batch(files)
+        self.inner.upsert_files_batch(files).await
     }
 
-    pub fn replace_segments(&mut self, rel_path: &str, segments: &[SegmentEntry]) -> Result<()> {
+    pub async fn replace_segments(
+        &mut self,
+        rel_path: &str,
+        segments: &[SegmentEntry],
+    ) -> Result<()> {
         require_non_empty("file rel_path", rel_path)?;
-        self.inner.replace_segments(rel_path, segments)
+        self.inner.replace_segments(rel_path, segments).await
     }
 
-    pub fn begin_seen_set(&mut self) -> Result<()> {
-        self.inner.begin_seen_set()
+    pub async fn begin_seen_set(&mut self) -> Result<()> {
+        self.inner.begin_seen_set().await
     }
 
-    pub fn mark_seen(&mut self, rel_path: &str) -> Result<()> {
+    pub async fn mark_seen(&mut self, rel_path: &str) -> Result<()> {
         require_non_empty("file rel_path", rel_path)?;
-        self.inner.mark_seen(rel_path)
+        self.inner.mark_seen(rel_path).await
     }
 
-    pub fn prune_unseen(&mut self) -> Result<()> {
-        self.inner.prune_unseen()
+    pub async fn prune_unseen(&mut self) -> Result<()> {
+        self.inner.prune_unseen().await
     }
 
-    pub fn delete_file(&mut self, rel_path: &str) -> Result<()> {
+    pub async fn delete_file(&mut self, rel_path: &str) -> Result<()> {
         require_non_empty("file rel_path", rel_path)?;
-        self.inner.delete_file(rel_path)
+        self.inner.delete_file(rel_path).await
     }
 
-    pub fn commit(self) -> Result<()> {
-        self.inner.commit()
+    pub async fn commit(self) -> Result<()> {
+        self.inner.commit().await
     }
 
-    pub fn rollback(self) -> Result<()> {
-        self.inner.rollback()
+    pub async fn rollback(self) -> Result<()> {
+        self.inner.rollback().await
     }
 }
 

@@ -13,6 +13,9 @@ pub enum Error {
     #[error("store: {0}")]
     Store(String),
 
-    #[error("sqlite: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    #[error("sqlx: {0}")]
+    Sqlx(#[from] sqlx::Error),
+
+    #[error("sqlx migration: {0}")]
+    SqlxMigrate(#[from] sqlx::migrate::MigrateError),
 }
